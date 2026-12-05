@@ -1,6 +1,10 @@
 jdk11/
 neo4j/
-DARPA_TC/
+datasets/
+powerbi_export/
+models/
+.idea/
+subgraph_export.json
 __pycache__/
 *.pyc
 .venv/
