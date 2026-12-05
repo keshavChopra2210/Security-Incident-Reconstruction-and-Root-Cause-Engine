@@ -27,17 +27,36 @@ Examples:
     python data.py --offset 50000 --limit 10
 """
 
+import os
+import re
+import glob
 import gzip
 import json
 import argparse
 import sys
 from datetime import datetime, timezone
 from collections import Counter, defaultdict
-from avro.datafile import DataFileReader
-from avro.io import DatumReader
 
-# ── File path ─────────────────────────────────────────────────────────────────
-AVRO_PATH = r"E:\Major Project\DARPA_TC\ta1-theia-1-e5-official-1.bin.1.gz"
+try:
+    import fastavro
+    HAS_FASTAVRO = True
+except ImportError:
+    HAS_FASTAVRO = False
+    from avro.datafile import DataFileReader
+    from avro.io import DatumReader
+
+# ── File path (auto-detects base .bin.gz / .bin.1.gz in ./DARPA_TC/) ─────────
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DARPA_DIR = os.path.join(BASE_DIR, "DARPA_TC")
+
+def resolve_default_avro():
+    candidates = sorted(
+        glob.glob(os.path.join(DARPA_DIR, "*.bin*.gz")) + glob.glob(os.path.join(DARPA_DIR, "*.bin*")),
+        key=lambda p: (0 if p.endswith(".gz") else 1, [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", os.path.basename(p))]),
+    )
+    return candidates[0] if candidates else os.path.join(DARPA_DIR, "ta1-theia-1-e5-official-1.bin.gz")
+
+AVRO_PATH = resolve_default_avro()
 
 # Force UTF-8 output on Windows terminals
 if sys.stdout.encoding and sys.stdout.encoding.lower() not in ('utf-8', 'utf8'):
@@ -295,6 +314,19 @@ def record_to_json(record):
     }
 
 
+def iter_avro_records(file_obj):
+    if HAS_FASTAVRO:
+        for rec in fastavro.reader(file_obj):
+            yield rec
+    else:
+        reader = DataFileReader(file_obj, DatumReader())
+        try:
+            for rec in reader:
+                yield rec
+        finally:
+            reader.close()
+
+
 # ── Stats mode ────────────────────────────────────────────────────────────────
 def run_stats(avro_path, limit, rec_type_filter, search):
     """Scan the dataset and print a statistics summary."""
@@ -308,9 +340,8 @@ def run_stats(avro_path, limit, rec_type_filter, search):
     print(f"\n{BOLD}Scanning dataset for statistics...{RESET}  {DIM}(Ctrl+C to stop early){RESET}\n")
 
     with open_fn(avro_path, "rb") as f:
-        reader = DataFileReader(f, DatumReader())
         try:
-            for record in reader:
+            for record in iter_avro_records(f):
                 total += 1
                 if limit and total > limit:
                     break
@@ -333,7 +364,6 @@ def run_stats(avro_path, limit, rec_type_filter, search):
                     print(f"  {DIM}Scanned {total:,} records...{RESET}")
         except KeyboardInterrupt:
             print(f"\n  {YELLOW}Scan stopped early at {total:,} records.{RESET}")
-        reader.close()
 
     print(f"\n{BOLD}{SEP}{RESET}")
     print(f"{BOLD}  DATASET STATISTICS REPORT{RESET}")
@@ -414,8 +444,7 @@ def main():
 
         try:
             with open_fn(args.file, "rb") as f:
-                reader = DataFileReader(f, DatumReader())
-                for record in reader:
+                for record in iter_avro_records(f):
                     total_read += 1
 
                     rec_type = record.get("type", "")
@@ -435,8 +464,6 @@ def main():
                     shown += 1
                     if limit and shown >= limit:
                         break
-
-                reader.close()
         except KeyboardInterrupt:
             if not args.json:
                 print(f"\n{YELLOW}Interrupted.{RESET}")
