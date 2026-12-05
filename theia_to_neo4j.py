@@ -6,7 +6,8 @@ into Neo4j using fastavro (when available) and grouped UNWIND batching.
 
 Usage:
     python theia_to_neo4j.py [--file PATH_TO_.bin.gz] [--all] [--clear]
-                             [--limit N] [--batch 2000]
+                             [--limit N] [--batch 2000] [--collapse-loops 3]
+                             [--include-official1]
 
 Node labels created:
     Entity (base label), Host, Principal, Subject, FileObject, NetFlowObject,
@@ -109,14 +110,21 @@ def _natural_chunk_key(path: str):
     return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", name)]
 
 
-def discover_darpa_files(darpa_dir: str):
+def discover_darpa_files(darpa_dir: str, include_official1: bool = False):
     """Find DARPA Theia .bin*.gz (or .bin*) files sorted in natural chunk order."""
     gz_files = glob.glob(os.path.join(darpa_dir, "*.bin*.gz"))
     raw_files = [p for p in glob.glob(os.path.join(darpa_dir, "*.bin*")) if not p.endswith(".gz")]
     gz_bases = {p[:-3] for p in gz_files}
     combined = gz_files + [p for p in raw_files if p not in gz_bases]
     theia_only = [p for p in combined if "theia" in os.path.basename(p).lower()]
-    return sorted(theia_only or combined, key=_natural_chunk_key)
+    candidates = theia_only or combined
+    official2 = [p for p in candidates if "official-2" in os.path.basename(p).lower()]
+    if official2 and not include_official1:
+        candidates = official2
+    return sorted(
+        candidates,
+        key=lambda p: (0 if "official-2" in os.path.basename(p).lower() else 1, _natural_chunk_key(p)),
+    )
 
 
 def uuid_to_hex(val):
@@ -205,6 +213,7 @@ def _build_event_rows(datum, meta):
         "path2":     datum.get("predicateObject2Path"),
         "hostId":    uuid_to_hex(meta.get("hostId")),
         "source":    meta.get("source"),
+        "count":     1,
     }
     props = {k: v for k, v in props.items() if v is not None}
 
@@ -253,7 +262,51 @@ def clear_database(driver):
     print("[OK] Database cleared.")
 
 
-def flush_batch(session, batch, stats, errors):
+def _flush_collapsed_events(session, collapsed_agg: dict, batch_size: int, stats: Counter):
+    """Flush loop-collapsed summary :EVENT edges preserving total count and byte volume."""
+    if not collapsed_agg:
+        return
+    rows = []
+    for (sub, ev_type, obj), info in collapsed_agg.items():
+        props = {
+            "type": ev_type,
+            "count": info["count"],
+            "collapsed": True,
+            "timestamp": info["last_ts"],
+            "firstTimestamp": info["first_ts"],
+            "size": info["size"],
+        }
+        if info.get("path"):
+            props["path"] = info["path"]
+        if info.get("hostId"):
+            props["hostId"] = info["hostId"]
+        rows.append({"sub": sub, "obj": obj, "props": props})
+        if len(rows) >= batch_size:
+            with session.begin_transaction() as tx:
+                tx.run(
+                    "UNWIND $rows AS row "
+                    "MERGE (s:Entity {uuid: row.sub}) "
+                    "MERGE (o:Entity {uuid: row.obj}) "
+                    "CREATE (s)-[e:EVENT]->(o) SET e = row.props",
+                    rows=rows,
+                )
+                tx.commit()
+            stats["CollapsedEdge"] += len(rows)
+            rows = []
+    if rows:
+        with session.begin_transaction() as tx:
+            tx.run(
+                "UNWIND $rows AS row "
+                "MERGE (s:Entity {uuid: row.sub}) "
+                "MERGE (o:Entity {uuid: row.obj}) "
+                "CREATE (s)-[e:EVENT]->(o) SET e = row.props",
+                rows=rows,
+            )
+            tx.commit()
+        stats["CollapsedEdge"] += len(rows)
+
+
+def flush_batch(session, batch, stats, errors, collapse_loops: int = 0, pair_counts=None, collapsed_agg=None):
     if not batch:
         return
 
@@ -278,7 +331,35 @@ def flush_batch(session, batch, stats, errors):
         elif inner_type == "Event":
             ev1, ev2 = _build_event_rows(datum, meta)
             if ev1:
-                events1.append(ev1)
+                if collapse_loops and collapse_loops > 0 and pair_counts is not None and collapsed_agg is not None:
+                    key = (ev1["sub"], ev1["props"].get("type", ""), ev1["obj"])
+                    pair_counts[key] += 1
+                    if pair_counts[key] <= collapse_loops:
+                        events1.append(ev1)
+                    else:
+                        agg = collapsed_agg.get(key)
+                        sz = int(ev1["props"].get("size") or 0)
+                        ts = ev1["props"].get("timestamp")
+                        if agg is None:
+                            collapsed_agg[key] = {
+                                "count": 1,
+                                "size": sz,
+                                "first_ts": ts,
+                                "last_ts": ts,
+                                "path": ev1["props"].get("path"),
+                                "hostId": ev1["props"].get("hostId"),
+                            }
+                        else:
+                            agg["count"] += 1
+                            agg["size"] += sz
+                            if ts:
+                                if agg["first_ts"] is None or ts < agg["first_ts"]:
+                                    agg["first_ts"] = ts
+                                if agg["last_ts"] is None or ts > agg["last_ts"]:
+                                    agg["last_ts"] = ts
+                        stats["CollapsedRawEvents"] += 1
+                else:
+                    events1.append(ev1)
             if ev2:
                 events2.append(ev2)
 
@@ -329,7 +410,7 @@ def flush_batch(session, batch, stats, errors):
         tx.commit()
 
 
-def load_files(driver, avro_paths: list, batch_size: int, limit: int = None, clear_first: bool = False):
+def load_files(driver, avro_paths: list, batch_size: int, limit: int = None, per_file_limit: int = None, clear_first: bool = False, collapse_loops: int = 3):
     if clear_first:
         clear_database(driver)
     else:
@@ -344,22 +425,26 @@ def load_files(driver, avro_paths: list, batch_size: int, limit: int = None, cle
 
     stats = Counter()
     errors = Counter()
+    pair_counts = defaultdict(int)
+    collapsed_agg = {}
     t0 = time.time()
     total = 0
 
-    print(f"[->] Reader: {'fastavro' if HAS_FASTAVRO else 'avro-python3'} | Batch size: {batch_size}")
+    print(f"[->] Reader: {'fastavro' if HAS_FASTAVRO else 'avro-python3'} | Batch size: {batch_size} | Loop collapse threshold: {collapse_loops}")
     for avro_path in avro_paths:
         if limit and total >= limit:
             break
         print(f"\n[->] Loading: {avro_path}")
         open_fn = gzip.open if avro_path.endswith(".gz") else open
         batch = []
+        file_records = 0
         with driver.session() as session:
             with open_fn(avro_path, "rb") as f:
                 for record in iter_avro_records(f):
-                    if limit and total >= limit:
+                    if (limit and total >= limit) or (per_file_limit and file_records >= per_file_limit):
                         break
                     total += 1
+                    file_records += 1
                     rec_type = record.get("type", "")
                     datum = record.get("datum") or {}
                     inner_type = resolve_type(rec_type)
@@ -367,16 +452,20 @@ def load_files(driver, avro_paths: list, batch_size: int, limit: int = None, cle
                         continue
                     batch.append((inner_type, datum, record))
                     if len(batch) >= batch_size:
-                        flush_batch(session, batch, stats, errors)
+                        flush_batch(session, batch, stats, errors, collapse_loops, pair_counts, collapsed_agg)
                         batch = []
                     if total % PROGRESS_EVERY == 0:
                         elapsed = time.time() - t0
-                        node_cnt = sum(v for k, v in stats.items() if k != "Event")
+                        node_cnt = sum(v for k, v in stats.items() if k not in ("Event", "CollapsedEdge", "CollapsedRawEvents"))
                         print(
                             f"  {total:>10,} records | {elapsed:6.1f}s"
                             f" | nodes: {node_cnt:,} | events: {stats.get('Event', 0):,}"
+                            f" | collapsed: {stats.get('CollapsedRawEvents', 0):,}"
                         )
-                flush_batch(session, batch, stats, errors)
+                flush_batch(session, batch, stats, errors, collapse_loops, pair_counts, collapsed_agg)
+            if collapsed_agg:
+                _flush_collapsed_events(session, collapsed_agg, batch_size, stats)
+                collapsed_agg.clear()
 
     elapsed = time.time() - t0
     node_cnt = sum(v for k, v in stats.items() if k != "Event")
@@ -398,19 +487,24 @@ def main():
     parser.add_argument("--password", default=DEFAULT_PASS)
     parser.add_argument("--batch",    type=int, default=BATCH_SIZE)
     parser.add_argument("--limit",    type=int, default=None, help="Max total records across files")
+    parser.add_argument("--per-file-limit", type=int, default=None, help="Max records to read from each file")
     parser.add_argument("--clear",    action="store_true", help="Clear existing Neo4j graph before loading")
+    parser.add_argument("--collapse-loops", type=int, default=3,
+                        help="Max identical (subject,type,object) edges before collapsing repeats into a summary edge (0=off)")
+    parser.add_argument("--include-official1", action="store_true",
+                        help="Include earlier official-1 noise chunks even when official-2 chunks exist")
     args = parser.parse_args()
 
     if args.file:
         files = [args.file]
     else:
-        files = discover_darpa_files(DARPA_DIR)
+        files = discover_darpa_files(DARPA_DIR, include_official1=args.include_official1)
         if not files:
             print(f"[FAIL] No DARPA .bin*.gz files found in {DARPA_DIR}")
             print("       Download DARPA TC E5 Theia files from Google Drive into ./DARPA_TC/ and retry.")
             sys.exit(1)
         if not args.all and len(files) > 1:
-            print(f"[INFO] Found {len(files)} DARPA chunks in ./DARPA_TC/; loading all in order:")
+            print(f"[INFO] Found {len(files)} prioritized DARPA chunks in ./DARPA_TC/; loading all in order:")
             for p in files:
                 print(f"       - {os.path.basename(p)}")
 
@@ -423,7 +517,7 @@ def main():
         print("       Run setup_neo4j.py first.")
         sys.exit(1)
 
-    load_files(driver, files, args.batch, args.limit, clear_first=args.clear)
+    load_files(driver, files, args.batch, args.limit, per_file_limit=args.per_file_limit, clear_first=args.clear, collapse_loops=args.collapse_loops)
     driver.close()
 
 

@@ -37,24 +37,57 @@ ENTITY_FEATURE_QUERY = """
 MATCH (n:Entity)
 OPTIONAL MATCH (n)-[e:EVENT]->(o:Entity)
 WITH n,
-     count(e) AS outgoing_events,
+     count(e) AS outgoing_edges,
+     sum(coalesce(e.count, 1)) AS outgoing_events,
+     max(coalesce(e.count, 1)) AS max_out_repeat,
      count(DISTINCT o) AS unique_targets,
      count(DISTINCT e.type) AS unique_event_types,
-     sum(CASE WHEN e.type = 'EVENT_WRITE' THEN 1 ELSE 0 END) AS write_count,
-     sum(CASE WHEN e.type = 'EVENT_READ' THEN 1 ELSE 0 END) AS read_count,
-     sum(CASE WHEN e.type = 'EVENT_OPEN' THEN 1 ELSE 0 END) AS open_count,
-     sum(CASE WHEN e.type = 'EVENT_EXECUTE' THEN 1 ELSE 0 END) AS exec_count,
-     sum(CASE WHEN e.type IN ['EVENT_FORK', 'EVENT_CLONE'] THEN 1 ELSE 0 END) AS fork_clone_count,
-     sum(CASE WHEN e.type IN ['EVENT_CONNECT', 'EVENT_ACCEPT'] THEN 1 ELSE 0 END) AS net_connect_count,
-     sum(CASE WHEN e.type IN ['EVENT_SENDMSG', 'EVENT_SENDTO'] THEN 1 ELSE 0 END) AS net_send_count,
-     sum(CASE WHEN e.type IN ['EVENT_RECVMSG', 'EVENT_RECVFROM'] THEN 1 ELSE 0 END) AS net_recv_count,
-     sum(CASE WHEN e.type IN ['EVENT_MMAP', 'EVENT_MPROTECT'] THEN 1 ELSE 0 END) AS mmap_count,
+     min(e.timestamp) AS first_out_ts,
+     max(e.timestamp) AS last_out_ts,
+     sum(CASE WHEN e.type = 'EVENT_WRITE' THEN coalesce(e.count, 1) ELSE 0 END) AS write_count,
+     sum(CASE WHEN e.type = 'EVENT_READ' THEN coalesce(e.count, 1) ELSE 0 END) AS read_count,
+     sum(CASE WHEN e.type = 'EVENT_OPEN' THEN coalesce(e.count, 1) ELSE 0 END) AS open_count,
+     sum(CASE WHEN e.type = 'EVENT_EXECUTE' THEN coalesce(e.count, 1) ELSE 0 END) AS exec_count,
+     sum(CASE WHEN e.type IN ['EVENT_FORK', 'EVENT_CLONE'] THEN coalesce(e.count, 1) ELSE 0 END) AS fork_clone_count,
+     sum(CASE WHEN e.type IN ['EVENT_CONNECT', 'EVENT_ACCEPT'] THEN coalesce(e.count, 1) ELSE 0 END) AS net_connect_count,
+     sum(CASE WHEN e.type IN ['EVENT_SENDMSG', 'EVENT_SENDTO'] THEN coalesce(e.count, 1) ELSE 0 END) AS net_send_count,
+     sum(CASE WHEN e.type IN ['EVENT_RECVMSG', 'EVENT_RECVFROM'] THEN coalesce(e.count, 1) ELSE 0 END) AS net_recv_count,
+     sum(CASE WHEN e.type = 'EVENT_MMAP' THEN coalesce(e.count, 1) ELSE 0 END) AS mmap_count,
+     sum(CASE WHEN e.type = 'EVENT_MPROTECT' THEN coalesce(e.count, 1) ELSE 0 END) AS mprotect_count,
+     sum(CASE WHEN e.type = 'EVENT_CHANGE_PRINCIPAL' THEN coalesce(e.count, 1) ELSE 0 END) AS priv_change_count,
+     sum(CASE WHEN e.type = 'EVENT_UNLINK' THEN coalesce(e.count, 1) ELSE 0 END) AS unlink_count,
+     sum(CASE WHEN e.type = 'EVENT_MODIFY_FILE_ATTRIBUTES' THEN coalesce(e.count, 1) ELSE 0 END) AS chmod_attr_count,
      sum(CASE WHEN e.type = 'EVENT_WRITE' THEN coalesce(e.size, 0) ELSE 0 END) AS total_bytes_written,
-     sum(CASE WHEN e.type = 'EVENT_READ' THEN coalesce(e.size, 0) ELSE 0 END) AS total_bytes_read
+     sum(CASE WHEN e.type = 'EVENT_READ' THEN coalesce(e.size, 0) ELSE 0 END) AS total_bytes_read,
+     sum(CASE WHEN ANY(pat IN ['/etc/passwd', '/etc/shadow', '/etc/sudoers', '.ssh', 'authorized_keys', '/var/log/sshdlog', '/root/', '.ko']
+                       WHERE toLower(coalesce(o.url, o.prop_path, e.path, '')) CONTAINS pat)
+              THEN 1 ELSE 0 END) AS sensitive_file_hits,
+     sum(CASE WHEN o.remoteAddress IS NOT NULL
+                   AND o.remoteAddress <> ''
+                   AND NOT o.remoteAddress STARTS WITH '127.'
+                   AND NOT o.remoteAddress STARTS WITH '10.'
+                   AND NOT o.remoteAddress STARTS WITH '192.168.'
+                   AND NOT o.remoteAddress STARTS WITH '172.16.'
+                   AND NOT o.remoteAddress STARTS WITH '128.55.12.'
+                   AND o.remoteAddress <> '0.0.0.0'
+                   AND o.remoteAddress <> '::'
+              THEN 1 ELSE 0 END)
+     + (CASE WHEN n.remoteAddress IS NOT NULL
+                  AND n.remoteAddress <> ''
+                  AND NOT n.remoteAddress STARTS WITH '127.'
+                  AND NOT n.remoteAddress STARTS WITH '10.'
+                  AND NOT n.remoteAddress STARTS WITH '192.168.'
+                  AND NOT n.remoteAddress STARTS WITH '172.16.'
+                  AND NOT n.remoteAddress STARTS WITH '128.55.12.'
+                  AND n.remoteAddress <> '0.0.0.0'
+                  AND n.remoteAddress <> '::'
+             THEN 1 ELSE 0 END) AS external_net_hits
 CALL {
     WITH n
-    MATCH ()-[inc:EVENT]->(n)
-    RETURN count(inc) AS incoming_events
+    MATCH (src:Entity)-[inc:EVENT]->(n)
+    RETURN count(inc) AS incoming_edges,
+           sum(coalesce(inc.count, 1)) AS incoming_events,
+           count(DISTINCT src) AS unique_sources
 }
 WITH *
 WHERE outgoing_events + incoming_events > 0
@@ -63,11 +96,20 @@ RETURN n.uuid AS entity_uuid,
        coalesce(n.cmdLine, n.prop_path, '') AS cmd_line,
        coalesce(n.url, n.prop_path, '') AS file_path,
        coalesce(n.remoteAddress, '') AS remote_address,
-       outgoing_events, incoming_events, unique_targets, unique_event_types,
+       toInteger(coalesce(n.remotePort, 0)) AS remote_port,
+       outgoing_edges, outgoing_events, max_out_repeat,
+       incoming_edges, incoming_events,
+       unique_sources, unique_targets, unique_event_types,
+       CASE WHEN first_out_ts IS NOT NULL AND last_out_ts IS NOT NULL AND last_out_ts > first_out_ts
+            THEN toFloat(last_out_ts - first_out_ts) / 1000000000.0
+            ELSE 0.0 END AS active_duration_sec,
+       first_out_ts, last_out_ts,
        write_count, read_count, open_count, exec_count, fork_clone_count,
-       net_connect_count, net_send_count, net_recv_count, mmap_count,
-       total_bytes_written, total_bytes_read
-ORDER BY outgoing_events + incoming_events DESC
+       net_connect_count, net_send_count, net_recv_count,
+       mmap_count, mprotect_count, priv_change_count, unlink_count, chmod_attr_count,
+       total_bytes_written, total_bytes_read,
+       sensitive_file_hits, external_net_hits
+ORDER BY outgoing_edges + incoming_edges DESC
 """
 
 
@@ -187,9 +229,9 @@ def export_interactions(session, out_dir):
     query = """
     MATCH (s:Entity)-[e:EVENT]->(o:Entity)
     WITH s, o, e.type AS eventType,
-         count(e) AS eventCount,
+         sum(coalesce(e.count, 1)) AS eventCount,
          sum(coalesce(e.size, 0)) AS totalBytes,
-         min(e.timestamp) AS firstTs,
+         min(coalesce(e.firstTimestamp, e.timestamp)) AS firstTs,
          max(e.timestamp) AS lastTs
     RETURN s.uuid AS subjectUuid,
            labels(s) AS subjectLabels,
@@ -233,7 +275,7 @@ def export_timeline(session, out_dir):
     WHERE e.timestamp IS NOT NULL
     WITH toInteger(e.timestamp / 60000000000) * 60 AS bucketSec,
          e.type AS eventType,
-         count(e) AS eventCount,
+         sum(coalesce(e.count, 1)) AS eventCount,
          sum(coalesce(e.size, 0)) AS totalBytes
     RETURN bucketSec, eventType, eventCount, totalBytes
     ORDER BY bucketSec ASC, eventCount DESC
@@ -407,21 +449,86 @@ def export_apt_alerts(session, out_dir):
     write_csv(os.path.join(out_dir, "apt_alerts.csv"), fields, alerts)
 
 
+TA51_SUSPICIOUS_CMD_TOKENS = (
+    "scp ", "ssh ", "sudo ", "insmod", "modprobe", "elevate", "inject ",
+    "/etc/passwd", "/etc/shadow", "/etc/sudoers", "sshdlog", "glx_alsa",
+    "read_scan", "load_helper", "nhra.com", "chmod ", "wget ", "curl ",
+    "nc ", "ncat", "socat", "python -c", "bash -c",
+)
+
+# Ground-truth attack IOCs directly from TA51_Final_report_E5.pdf (Sections 5.2 & 8.6)
+TA51_CONFIRMED_ATTACK_IPS = {"189.141.204.211", "208.203.20.42", "153.4.41.7", "128.55.12.149"}
+TA51_CONFIRMED_ATTACK_PATHS = ("/var/log/sshdlog", "/e5/dist/sshd-linux-x64", "www.nhra.com")
+
+
+def compute_suspicious_cmd_hits(cmd_line: str, file_path: str) -> int:
+    blob = f"{cmd_line or ''} {file_path or ''}".lower()
+    return sum(1 for tok in TA51_SUSPICIOUS_CMD_TOKENS if tok in blob)
+
+
+def matches_ta51_confirmed_attack(cmd_line: str, file_path: str, remote_address: str, first_ts, last_ts) -> bool:
+    """Match strictly verified TA5.1 THEIA attack IOCs (never benign setup strings)."""
+    cmd = (cmd_line or "").lower()
+    fp = (file_path or "").lower()
+    rem = (remote_address or "").strip()
+    if rem in TA51_CONFIRMED_ATTACK_IPS:
+        return True
+    if any(p in cmd or p in fp for p in TA51_CONFIRMED_ATTACK_PATHS):
+        return True
+    if ("128.55.12.167" in rem or "128.55.12.167" in cmd) and ("8106" in cmd or "8107" in cmd or "8108" in cmd):
+        return True
+    # 05/10/2019 17:45-18:22 UTC SSH/scp exfil window
+    if first_ts and 1557510300_000_000_000 <= first_ts <= 1557512600_000_000_000:
+        if "128.55.12.149" in cmd or "128.55.12.118" in cmd or "128.55.12.51" in rem:
+            return True
+    return False
+
+
 def export_ml_features(session, out_dir, gt_uuids: set):
     rows = []
+    gt_matches = 0
     for r in session.run(ENTITY_FEATURE_QUERY):
         uid = r["entity_uuid"] or ""
         lbls = r["labels"] or []
+        cmd_line = r["cmd_line"] or ""
+        file_path = r["file_path"] or ""
+        remote_addr = r["remote_address"] or ""
+        cmd_hits = compute_suspicious_cmd_hits(cmd_line, file_path)
+        ta51_hit = matches_ta51_confirmed_attack(
+            cmd_line, file_path, remote_addr, r["first_out_ts"], r["last_out_ts"]
+        )
+        has_any_gt_source = bool(gt_uuids)
+        is_atk = ""
+        if uid.lower() in gt_uuids or ta51_hit:
+            is_atk = 1
+            gt_matches += 1
+        elif has_any_gt_source:
+            is_atk = 0
+
+        sec_indicator = 1 if (
+            ta51_hit
+            or r["sensitive_file_hits"] > 0
+            or r["external_net_hits"] > 0
+            or cmd_hits > 0
+            or (r["priv_change_count"] > 0 and (r["exec_count"] > 0 or r["net_connect_count"] > 0))
+        ) else 0
+
         row = {
             "entity_uuid": uid,
             "primary_label": primary_label(lbls),
-            "cmd_line": r["cmd_line"] or "",
-            "file_path": r["file_path"] or "",
-            "remote_address": r["remote_address"] or "",
+            "cmd_line": cmd_line,
+            "file_path": file_path,
+            "remote_address": remote_addr,
+            "remote_port": r["remote_port"] or 0,
+            "outgoing_edges": r["outgoing_edges"],
             "outgoing_events": r["outgoing_events"],
+            "max_out_repeat": r["max_out_repeat"],
+            "incoming_edges": r["incoming_edges"],
             "incoming_events": r["incoming_events"],
+            "unique_sources": r["unique_sources"],
             "unique_targets": r["unique_targets"],
             "unique_event_types": r["unique_event_types"],
+            "active_duration_sec": round(float(r["active_duration_sec"] or 0.0), 3),
             "write_count": r["write_count"],
             "read_count": r["read_count"],
             "open_count": r["open_count"],
@@ -431,18 +538,35 @@ def export_ml_features(session, out_dir, gt_uuids: set):
             "net_send_count": r["net_send_count"],
             "net_recv_count": r["net_recv_count"],
             "mmap_count": r["mmap_count"],
+            "mprotect_count": r["mprotect_count"],
+            "priv_change_count": r["priv_change_count"],
+            "unlink_count": r["unlink_count"],
+            "chmod_attr_count": r["chmod_attr_count"],
             "total_bytes_written": r["total_bytes_written"],
             "total_bytes_read": r["total_bytes_read"],
-            "is_attack": (1 if uid.lower() in gt_uuids else 0) if gt_uuids else "",
+            "sensitive_file_hits": r["sensitive_file_hits"],
+            "external_net_hits": r["external_net_hits"],
+            "suspicious_cmd_hits": cmd_hits,
+            "security_indicator_flag": sec_indicator,
+            "is_attack": is_atk,
         }
         rows.append(row)
 
+    # Only assign binary 0/1 across all rows if at least one confirmed ground-truth attack entity exists
+    if gt_matches > 0 and not gt_uuids:
+        for row in rows:
+            if row["is_attack"] == "":
+                row["is_attack"] = 0
+
     fields = [
-        "entity_uuid", "primary_label", "cmd_line", "file_path", "remote_address",
-        "outgoing_events", "incoming_events", "unique_targets", "unique_event_types",
-        "write_count", "read_count", "open_count", "exec_count", "fork_clone_count",
-        "net_connect_count", "net_send_count", "net_recv_count", "mmap_count",
-        "total_bytes_written", "total_bytes_read", "is_attack",
+        "entity_uuid", "primary_label", "cmd_line", "file_path", "remote_address", "remote_port",
+        "outgoing_edges", "outgoing_events", "max_out_repeat",
+        "incoming_edges", "incoming_events", "unique_sources", "unique_targets", "unique_event_types",
+        "active_duration_sec", "write_count", "read_count", "open_count", "exec_count",
+        "fork_clone_count", "net_connect_count", "net_send_count", "net_recv_count",
+        "mmap_count", "mprotect_count", "priv_change_count", "unlink_count", "chmod_attr_count",
+        "total_bytes_written", "total_bytes_read", "sensitive_file_hits", "external_net_hits",
+        "suspicious_cmd_hits", "security_indicator_flag", "is_attack",
     ]
     write_csv(os.path.join(out_dir, "ml_entity_features.csv"), fields, rows)
 

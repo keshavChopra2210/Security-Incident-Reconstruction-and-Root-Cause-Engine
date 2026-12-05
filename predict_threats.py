@@ -24,7 +24,7 @@ import sklearn.neighbors  # noqa: F401
 import sklearn.svm  # noqa: F401
 from neo4j import GraphDatabase
 
-from export_powerbi import ENTITY_FEATURE_QUERY
+from export_powerbi import ENTITY_FEATURE_QUERY, compute_suspicious_cmd_hits, primary_label
 from train_model import engineer_features, score_ensemble
 
 DEFAULT_URI = os.environ.get("NEO4J_URI", "bolt://localhost:7687")
@@ -42,41 +42,59 @@ def score_and_write_back(driver, bundle: dict, out_csv: str = None):
         return
 
     df = pd.DataFrame(records)
+    df["primary_label"] = df["labels"].apply(primary_label)
+    df["active_duration_sec"] = pd.to_numeric(df["active_duration_sec"], errors="coerce").fillna(0.0).round(3)
+    df["suspicious_cmd_hits"] = [
+        compute_suspicious_cmd_hits(r.get("cmd_line", ""), r.get("file_path", ""))
+        for _, r in df.iterrows()
+    ]
     X = engineer_features(df)[bundle["features"]]
-    res = score_ensemble(bundle, X)
+    res = score_ensemble(bundle, X, df)
 
     updates = [
         {
             "uuid": row["entity_uuid"],
-            "score": round(float(score), 4),
+            "score": round(float(threat), 4),
+            "ml_score": round(float(ml_sc), 4),
+            "risk": round(float(beh_r), 4),
             "flag": int(flag),
             "model": bundle["model_name"],
         }
-        for row, score, flag in zip(records, res["ensemble_score"], res["consensus_flag"])
+        for row, threat, ml_sc, beh_r, flag in zip(
+            records, res["threat_score"], res["ensemble_score"], res["behavioral_risk"], res["consensus_flag"]
+        )
     ]
 
     with driver.session() as session:
-        session.run(
-            "UNWIND $rows AS row "
-            "MATCH (n:Entity {uuid: row.uuid}) "
-            "SET n.mlAnomalyScore = row.score, "
-            "    n.mlAnomaly      = row.flag, "
-            "    n.mlModel        = row.model",
-            rows=updates,
-        )
+        for i in range(0, len(updates), 5000):
+            session.run(
+                "UNWIND $rows AS row "
+                "MATCH (n:Entity {uuid: row.uuid}) "
+                "SET n.mlAnomalyScore = row.score, "
+                "    n.mlEnsembleScore = row.ml_score, "
+                "    n.mlBehaviorRisk  = row.risk, "
+                "    n.mlAnomaly      = row.flag, "
+                "    n.mlModel        = row.model",
+                rows=updates[i : i + 5000],
+            )
 
     flagged = int(res["consensus_flag"].sum())
     print(f"[OK] Scored {len(updates):,} :Entity nodes in Neo4j using {bundle['model_name']}.")
     print(f"     Consensus anomalies flagged: {flagged} ({flagged * 100 / len(updates):.1f}%)")
 
-    df["anomaly_score"] = np.round(res["ensemble_score"], 4)
+    df["anomaly_score"] = np.round(res["threat_score"], 4)
+    df["ml_score"] = np.round(res["ensemble_score"], 4)
+    df["behavioral_risk"] = np.round(res["behavioral_risk"], 4)
     df["is_anomaly"] = res["consensus_flag"]
-    top = df[df["is_anomaly"] == 1].sort_values("anomaly_score", ascending=False)
+    top = df[df["is_anomaly"] == 1].sort_values(["anomaly_score", "behavioral_risk"], ascending=[False, False])
     if not top.empty:
-        print("\nTop Anomalous Entities Written to Neo4j:")
+        print("\nTop Anomalous / Threat Entities Written to Neo4j:")
         for _, r in top.head(15).iterrows():
             detail = r["cmd_line"] or r["file_path"] or r["remote_address"] or r["entity_uuid"]
-            print(f"  {r['anomaly_score']:.4f} | out={r['outgoing_events']:>8,} | in={r['incoming_events']:>8,} | {str(detail)[:65]}")
+            print(
+                f"  threat={r['anomaly_score']:.4f} (ml={r['ml_score']:.3f}, risk={r['behavioral_risk']:.3f}) | "
+                f"edges={r['outgoing_edges']:,}/{r['incoming_events']:,} | {str(detail)[:60]}"
+            )
 
     if out_csv:
         os.makedirs(os.path.dirname(out_csv) or ".", exist_ok=True)
