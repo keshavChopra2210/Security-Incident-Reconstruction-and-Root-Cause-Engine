@@ -223,7 +223,7 @@ def start_neo4j(java_exe):
 # ── Main ──────────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     print("=" * 60)
-    print("  Neo4j 4.4 Setup for DARPA Theia Analysis")
+    print("  Neo4j 4.4 Setup for APT29 Provenance Analysis")
     print("=" * 60)
 
     java_exe = ensure_java()
