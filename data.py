@@ -50,8 +50,11 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DARPA_DIR = os.path.join(BASE_DIR, "DARPA_TC")
 
 def resolve_default_avro():
+    all_files = glob.glob(os.path.join(DARPA_DIR, "*.bin*.gz")) + glob.glob(os.path.join(DARPA_DIR, "*.bin*"))
+    theia_files = [p for p in all_files if "theia" in os.path.basename(p).lower()]
+    pool = theia_files or all_files
     candidates = sorted(
-        glob.glob(os.path.join(DARPA_DIR, "*.bin*.gz")) + glob.glob(os.path.join(DARPA_DIR, "*.bin*")),
+        pool,
         key=lambda p: (0 if p.endswith(".gz") else 1, [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", os.path.basename(p))]),
     )
     return candidates[0] if candidates else os.path.join(DARPA_DIR, "ta1-theia-1-e5-official-1.bin.gz")

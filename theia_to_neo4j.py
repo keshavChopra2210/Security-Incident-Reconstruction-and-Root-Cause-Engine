@@ -110,12 +110,13 @@ def _natural_chunk_key(path: str):
 
 
 def discover_darpa_files(darpa_dir: str):
-    """Find DARPA .bin*.gz (or .bin*) files sorted in natural chunk order."""
+    """Find DARPA Theia .bin*.gz (or .bin*) files sorted in natural chunk order."""
     gz_files = glob.glob(os.path.join(darpa_dir, "*.bin*.gz"))
     raw_files = [p for p in glob.glob(os.path.join(darpa_dir, "*.bin*")) if not p.endswith(".gz")]
     gz_bases = {p[:-3] for p in gz_files}
     combined = gz_files + [p for p in raw_files if p not in gz_bases]
-    return sorted(combined, key=_natural_chunk_key)
+    theia_only = [p for p in combined if "theia" in os.path.basename(p).lower()]
+    return sorted(theia_only or combined, key=_natural_chunk_key)
 
 
 def uuid_to_hex(val):
