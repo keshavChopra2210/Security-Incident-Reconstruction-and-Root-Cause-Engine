@@ -27,8 +27,8 @@ pip install -r requirements.txt
 ```
 
 Download the **DARPA TC Engagement 5 Theia** files from the official DARPA TC Google Drive linked in [darpa-i2o/Transparent-Computing](https://github.com/darpa-i2o/Transparent-Computing) (`https://drive.google.com/drive/folders/1okt4AYElyBohW4XiOBqmsvjwXsnUjLVf`) into `./DARPA_TC/`:
-- **Recommended**: `ta1-theia-1-e5-official-1.bin.gz` *(base chunk containing Subject/FileObject names)* plus any continuation chunks (`.bin.1.gz`, etc.).
-- **Optional (for evaluation metrics)**: `starc` ground-truth annotation file(s) in `./DARPA_TC/` (pass via `--ground-truth PATH` to `export_powerbi.py`).
+- **Recommended:** `ta1-theia-1-e5-official-2.bin.*.gz` chunks (e.g. `ta1-theia-1-e5-official-2.bin.9.gz`, `ta1-theia-1-e5-official-2.bin.23.gz`, or `.bin.28.gz`–`.bin.31.gz` for the `05/15` attack window), which have full `Subject` / `FileObject` / `NetFlowObject` diversity. *(Earlier `official-1.bin.1.gz`/`.bin.2.gz` chunks are mostly startup write-loop noise.)*
+- **Optional (for evaluation metrics):** `starc` ground-truth annotation file(s) in `./DARPA_TC/` (pass via `--ground-truth PATH` to `export_powerbi.py`).
 
 ---
 
@@ -50,19 +50,24 @@ python setup_neo4j.py
 `theia_to_neo4j.py` automatically discovers all `.bin*.gz` chunks in `./DARPA_TC/` and loads them in natural order:
 
 ```powershell
-python theia_to_neo4j.py --clear
+python theia_to_neo4j.py --clear --per-file-limit 1000000
+# Or load full chunks (loop collapsing enabled by default at threshold 3):
+# python theia_to_neo4j.py --clear
 ```
 
 **Options:**
 ```
---file     Path to a single .bin*.gz file (default: auto-discovers ./DARPA_TC/*.bin*.gz)
---all      Load all .bin* chunks in ./DARPA_TC/ in order
---uri      Neo4j URI               (default: bolt://localhost:7687)
---user     Neo4j username          (default: neo4j)
---password Neo4j password          (default: neo4j)
---batch    Records per transaction (default: 2000)
---limit    Max records to load     (useful for testing, e.g. --limit 50000)
---clear    Clear existing Neo4j graph before loading
+--file              Path to a single .bin*.gz file (default: auto-discovers ./DARPA_TC/*.bin*.gz)
+--all               Load all .bin* chunks in ./DARPA_TC/ in order
+--uri               Neo4j URI               (default: bolt://localhost:7687)
+--user              Neo4j username          (default: neo4j)
+--password          Neo4j password          (default: neo4j)
+--batch             Records per transaction (default: 2000)
+--limit             Max records across files
+--per-file-limit    Max records to read from each chunk (e.g. 1000000)
+--collapse-loops    Collapse repetitive (sub, type, obj) polling loops after N edges (default: 3, 0=off)
+--include-official1 Also load earlier official-1 chunks when official-2 chunks exist
+--clear             Clear existing Neo4j graph before loading
 ```
 
 ---
@@ -127,7 +132,7 @@ python predict_threats.py --out-csv powerbi_export/ml_live_scores.csv
 python theia_explore.py --query 19
 ```
 
-Saves `models/darpa_anomaly_model.joblib`, `powerbi_export/ml_anomaly_scores.csv`, and `powerbi_export/ml_model_summary.csv`.
+Saves `models/darpa_anomaly_model.joblib`, `powerbi_export/ml_anomaly_scores.csv`, `powerbi_export/ml_model_summary.csv`, and `powerbi_export/ml_data_balance.csv`.
 
 ---
 

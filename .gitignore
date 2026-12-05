@@ -50,4 +50,5 @@ __pycache__/
 *.csv
 *.zip
 
-DARPA_TC/
+DARPA_TC/*
+!DARPA_TC/.gitkeep
