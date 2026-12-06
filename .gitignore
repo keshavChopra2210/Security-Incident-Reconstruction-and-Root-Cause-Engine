@@ -42,6 +42,7 @@ neo4j/
 datasets/
 powerbi_export/
 models/
+.idea/
 subgraph_export.json
 DARPA_TC/*
 !DARPA_TC/.gitkeep

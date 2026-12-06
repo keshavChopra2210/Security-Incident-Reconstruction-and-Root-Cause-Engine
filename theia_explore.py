@@ -104,9 +104,17 @@ QUERIES = {
         "name": "Entity connectivity — nodes with most connections",
         "cypher": """
             MATCH (n:Entity)
-            RETURN n.uuid AS uuid,
-                   size([(n)-[:EVENT]->() | 1]) AS outgoing,
-                   size([()-[:EVENT]->(n) | 1]) AS incoming
+            CALL {
+                WITH n
+                MATCH (n)-[out:EVENT]->()
+                RETURN count(out) AS outgoing
+            }
+            CALL {
+                WITH n
+                MATCH ()-[inc:EVENT]->(n)
+                RETURN count(inc) AS incoming
+            }
+            RETURN n.uuid AS uuid, labels(n) AS labels, outgoing, incoming
             ORDER BY outgoing + incoming DESC LIMIT 20
         """
     },
@@ -154,23 +162,107 @@ QUERIES = {
             LIMIT 100
         """
     },
+    "14": {
+        "name": "APT: Sensitive file access (/etc/passwd, /etc/shadow, .ssh, /root)",
+        "cypher": """
+            MATCH (s:Entity)-[e:EVENT]->(o:Entity)
+            WITH s, e, o, coalesce(o.url, o.prop_path, e.path, '') AS targetPath
+            WHERE ANY(pat IN ['/etc/passwd', '/etc/shadow', '/etc/sudoers', '.ssh', 'authorized_keys', '/root/']
+                      WHERE toLower(targetPath) CONTAINS pat)
+            RETURN s.uuid AS subject, coalesce(s.cmdLine, s.prop_path, 'N/A') AS process,
+                   e.type AS eventType, targetPath AS filePath, e.timestamp AS ts
+            ORDER BY ts ASC LIMIT 100
+        """
+    },
+    "15": {
+        "name": "APT: Suspicious shell / tool execution (bash, python, curl, wget, nc)",
+        "cypher": """
+            MATCH (s:Entity)-[e:EVENT]->(o:Entity)
+            WITH s, e, o,
+                 toLower(coalesce(s.cmdLine, s.prop_path, '')) AS procStr,
+                 toLower(coalesce(o.url, o.prop_path, e.path, '')) AS targetStr
+            WHERE e.type IN ['EVENT_EXECUTE', 'EVENT_FORK', 'EVENT_CLONE']
+               OR ANY(tool IN ['bash', '/bin/sh', 'dash', 'python', 'perl', 'curl', 'wget', 'nc ', 'ncat', 'socat', 'chmod', 'base64', 'modprobe']
+                      WHERE procStr CONTAINS tool OR targetStr CONTAINS tool)
+            RETURN s.uuid AS subject, coalesce(s.cmdLine, s.prop_path, 'N/A') AS process,
+                   e.type AS eventType, coalesce(o.url, e.path, o.uuid) AS target, e.timestamp AS ts
+            ORDER BY ts ASC LIMIT 100
+        """
+    },
+    "16": {
+        "name": "APT: Potential data exfiltration (file read + outbound network)",
+        "cypher": """
+            MATCH (s:Entity)-[r1:EVENT]->(f:Entity)
+            WHERE r1.type IN ['EVENT_READ', 'EVENT_OPEN']
+            WITH DISTINCT s
+            MATCH (s)-[r2:EVENT]->(n:Entity)
+            WHERE r2.type IN ['EVENT_CONNECT', 'EVENT_SENDMSG', 'EVENT_SENDTO']
+            RETURN s.uuid AS subject, coalesce(s.cmdLine, s.prop_path, 'N/A') AS process,
+                   r2.type AS netEvent,
+                   coalesce(n.remoteAddress + ':' + toString(n.remotePort), n.uuid) AS remoteTarget,
+                   count(r2) AS netCount
+            ORDER BY netCount DESC LIMIT 50
+        """
+    },
+    "17": {
+        "name": "APT: Causal neighborhood trace (1..3 hops around an entity UUID)",
+        "cypher": """
+            MATCH (center:Entity {uuid: $uuid})-[e:EVENT*1..3]-(other:Entity)
+            WITH center, other, last(e) AS lastEv, size(e) AS hops
+            RETURN hops,
+                   coalesce(other.cmdLine, other.url, other.remoteAddress, other.uuid) AS connectedEntity,
+                   labels(other) AS labels,
+                   lastEv.type AS eventType,
+                   lastEv.timestamp AS ts
+            ORDER BY hops ASC, ts ASC LIMIT 100
+        """,
+        "params": ["uuid"]
+    },
+    "18": {
+        "name": "Noise profile: top high-volume (subject, eventType, object) pairs",
+        "cypher": """
+            MATCH (s:Entity)-[e:EVENT]->(o:Entity)
+            WITH s.uuid AS subject, coalesce(s.cmdLine, s.prop_path, 'N/A') AS process,
+                 e.type AS eventType, o.uuid AS object,
+                 coalesce(o.url, e.path, o.remoteAddress, 'N/A') AS target,
+                 count(e) AS cnt
+            RETURN subject, process, eventType, object, target, cnt
+            ORDER BY cnt DESC LIMIT 25
+        """
+    },
+    "19": {
+        "name": "ML: Top ML-flagged anomalous entities (run predict_threats.py first)",
+        "cypher": """
+            MATCH (s:Entity)
+            WHERE s.mlAnomaly = 1
+            OPTIONAL MATCH (s)-[e:EVENT]->(o:Entity)
+            RETURN s.uuid AS uuid, s.mlAnomalyScore AS anomalyScore,
+                   coalesce(s.cmdLine, s.prop_path, s.url, 'N/A') AS entityDetail,
+                   e.type AS eventType,
+                   coalesce(o.url, e.path, o.remoteAddress + ':' + toString(o.remotePort), o.uuid) AS target
+            ORDER BY s.mlAnomalyScore DESC, e.timestamp ASC LIMIT 100
+        """
+    },
 }
 
 # ---------------------------------------------------------------------------
 # Runner
 # ---------------------------------------------------------------------------
 
-def run_query(session, query_def):
+def run_query(session, query_def, preset_params=None, as_json=False):
     cypher = query_def.get("cypher")
     params = {}
+    preset_params = preset_params or {}
     for p in query_def.get("params", []):
-        params[p] = input(f"  Enter {p}: ").strip()
+        if preset_params.get(p):
+            params[p] = preset_params[p]
+        else:
+            params[p] = input(f"  Enter {p}: ").strip()
 
     try:
         result = session.run(cypher, **params)
         rows = list(result)
     except Exception as e:
-        # Fallback query (e.g., APOC not available)
         fb = query_def.get("fallback")
         if fb:
             print(f"  [!] Primary query failed ({e}), using fallback...")
@@ -180,19 +272,24 @@ def run_query(session, query_def):
             raise
 
     if not rows:
-        print("  (no results)")
+        if as_json:
+            print("[]")
+        else:
+            print("  (no results)")
         return
 
-    # Export to JSON if requested
     export_path = query_def.get("export")
     if export_path:
         data = [dict(r) for r in rows]
-        with open(export_path, "w") as f:
+        with open(export_path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, default=str)
         print(f"  [OK] Exported {len(data)} rows to {export_path}")
         return
 
-    # Print as table
+    if as_json:
+        print(json.dumps([dict(r) for r in rows], indent=2, default=str))
+        return
+
     keys = list(rows[0].keys())
     col_widths = {k: max(len(k), max(len(str(r[k])) for r in rows)) for k in keys}
     col_widths = {k: min(v, 50) for k, v in col_widths.items()}
@@ -216,6 +313,10 @@ def main():
     parser.add_argument("--uri",      default=DEFAULT_URI)
     parser.add_argument("--user",     default=DEFAULT_USER)
     parser.add_argument("--password", default=DEFAULT_PASS)
+    parser.add_argument("--query",    default=None, help="Run a pre-built query number (1-19) and exit")
+    parser.add_argument("--uuid",     default=None, help="Entity UUID for parameterized queries (8, 17)")
+    parser.add_argument("--cypher",   default=None, help="Run a custom Cypher query and exit")
+    parser.add_argument("--json",     action="store_true", help="Output query results as JSON")
     args = parser.parse_args()
 
     driver = GraphDatabase.driver(args.uri, auth=(args.user, args.password))
@@ -224,6 +325,22 @@ def main():
     except Exception as e:
         print(f"[FAIL] Cannot connect to Neo4j: {e}")
         sys.exit(1)
+
+    if args.query or args.cypher:
+        with driver.session() as session:
+            if args.cypher:
+                run_query(session, {"cypher": args.cypher}, as_json=args.json)
+            elif args.query in QUERIES:
+                q = QUERIES[args.query]
+                if not args.json:
+                    print(f"\n--- [{args.query}] {q['name']} ---")
+                run_query(session, q, preset_params={"uuid": args.uuid}, as_json=args.json)
+            else:
+                print(f"[FAIL] Unknown query key '{args.query}'. Valid: {', '.join(QUERIES.keys())}")
+                driver.close()
+                sys.exit(1)
+        driver.close()
+        return
 
     print("\n" + "=" * 60)
     print("  DARPA Theia — Neo4j Provenance Explorer")
@@ -248,13 +365,13 @@ def main():
             if not cypher:
                 continue
             with driver.session() as session:
-                run_query(session, {"cypher": cypher})
+                run_query(session, {"cypher": cypher}, as_json=args.json)
         elif choice in QUERIES:
             q = QUERIES[choice]
             print(f"\n--- {q['name']} ---")
             with driver.session() as session:
                 try:
-                    run_query(session, q)
+                    run_query(session, q, as_json=args.json)
                 except Exception as e:
                     print(f"  [ERROR] {e}")
         else:
