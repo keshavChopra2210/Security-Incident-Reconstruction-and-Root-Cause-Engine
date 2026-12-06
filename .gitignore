@@ -36,12 +36,31 @@ out/
 ### VS Code ###
 .vscode/
 
-### Python ###
+### Python & ML ###
 jdk11/
 neo4j/
-DARPA_TC/
+datasets/
+powerbi_export/
+models/
+subgraph_export.json
+DARPA_TC/*
+!DARPA_TC/.gitkeep
 __pycache__/
 *.pyc
 .venv/
+.pytest_cache/
+ml-service/artifacts/*.joblib
+
+### Local Secrets & Env ###
+.env
+.env.*
+application-local.properties
+
+### Datasets & Archives ###
 *.csv
 *.zip
+
+### Frontend ###
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo

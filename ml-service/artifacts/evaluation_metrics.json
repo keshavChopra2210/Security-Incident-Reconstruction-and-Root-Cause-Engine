@@ -1,0 +1,237 @@
+{
+  "modelName": "Unsupervised Isolation Forest (Scikit-Learn)",
+  "trainedAt": "2026-12-06T22:04:24.696814+00:00",
+  "dataset": {
+    "name": "UNSW-NB15",
+    "trainTotalRows": 175341,
+    "trainNormalBaselineRows": 56000,
+    "testRows": 82332,
+    "testAttackRows": 45332,
+    "testNormalRows": 37000
+  },
+  "hyperparameters": {
+    "n_estimators": 200,
+    "max_samples": 512,
+    "contamination": 0.08,
+    "max_features": 0.85,
+    "decisionThreshold": 0.0169
+  },
+  "isolationForest": {
+    "precision": 0.8399,
+    "recall": 0.684,
+    "f1Score": 0.754,
+    "accuracy": 0.7543,
+    "falsePositiveRate": 0.1597,
+    "confusionMatrix": {
+      "tn": 31090,
+      "fp": 5910,
+      "fn": 14323,
+      "tp": 31009
+    },
+    "rocAuc": 0.8533
+  },
+  "ruleBasedSiem": {
+    "precision": 0.6105,
+    "recall": 0.5696,
+    "f1Score": 0.5894,
+    "accuracy": 0.563,
+    "falsePositiveRate": 0.4452,
+    "confusionMatrix": {
+      "tn": 20527,
+      "fp": 16473,
+      "fn": 19509,
+      "tp": 25823
+    },
+    "rocAuc": 0.5622
+  },
+  "categoryBreakdown": [
+    {
+      "category": "Normal",
+      "count": 37000,
+      "avgScore": 0.2979,
+      "detectionRate": 0.1597,
+      "isAttack": false
+    },
+    {
+      "category": "Generic",
+      "count": 18871,
+      "avgScore": 0.7776,
+      "detectionRate": 0.9784,
+      "isAttack": true
+    },
+    {
+      "category": "Exploits",
+      "count": 11132,
+      "avgScore": 0.4993,
+      "detectionRate": 0.4725,
+      "isAttack": true
+    },
+    {
+      "category": "Fuzzers",
+      "count": 6062,
+      "avgScore": 0.4143,
+      "detectionRate": 0.3814,
+      "isAttack": true
+    },
+    {
+      "category": "DoS",
+      "count": 4089,
+      "avgScore": 0.5856,
+      "detectionRate": 0.7748,
+      "isAttack": true
+    },
+    {
+      "category": "Reconnaissance",
+      "count": 3496,
+      "avgScore": 0.3625,
+      "detectionRate": 0.1596,
+      "isAttack": true
+    },
+    {
+      "category": "Analysis",
+      "count": 677,
+      "avgScore": 0.6408,
+      "detectionRate": 0.9143,
+      "isAttack": true
+    },
+    {
+      "category": "Backdoor",
+      "count": 583,
+      "avgScore": 0.6529,
+      "detectionRate": 0.9039,
+      "isAttack": true
+    },
+    {
+      "category": "Shellcode",
+      "count": 378,
+      "avgScore": 0.3441,
+      "detectionRate": 0.2381,
+      "isAttack": true
+    },
+    {
+      "category": "Worms",
+      "count": 44,
+      "avgScore": 0.415,
+      "detectionRate": 0.25,
+      "isAttack": true
+    }
+  ],
+  "rocCurve": [
+    {
+      "fpr": 0.0,
+      "tpr": 0.0
+    },
+    {
+      "fpr": 0.0189,
+      "tpr": 0.2541
+    },
+    {
+      "fpr": 0.0445,
+      "tpr": 0.4034
+    },
+    {
+      "fpr": 0.0766,
+      "tpr": 0.5414
+    },
+    {
+      "fpr": 0.1305,
+      "tpr": 0.6366
+    },
+    {
+      "fpr": 0.1685,
+      "tpr": 0.694
+    },
+    {
+      "fpr": 0.2078,
+      "tpr": 0.7451
+    },
+    {
+      "fpr": 0.2542,
+      "tpr": 0.7762
+    },
+    {
+      "fpr": 0.2945,
+      "tpr": 0.8149
+    },
+    {
+      "fpr": 0.3431,
+      "tpr": 0.8537
+    },
+    {
+      "fpr": 0.3899,
+      "tpr": 0.8898
+    },
+    {
+      "fpr": 0.4605,
+      "tpr": 0.9124
+    },
+    {
+      "fpr": 0.5287,
+      "tpr": 0.9365
+    },
+    {
+      "fpr": 0.6037,
+      "tpr": 0.9613
+    },
+    {
+      "fpr": 0.7141,
+      "tpr": 0.9905
+    },
+    {
+      "fpr": 1.0,
+      "tpr": 1.0
+    }
+  ],
+  "scoreHistogram": [
+    {
+      "bucket": "0.0-0.1",
+      "normalCount": 0,
+      "attackCount": 0
+    },
+    {
+      "bucket": "0.1-0.2",
+      "normalCount": 16629,
+      "attackCount": 2552
+    },
+    {
+      "bucket": "0.2-0.3",
+      "normalCount": 6997,
+      "attackCount": 3224
+    },
+    {
+      "bucket": "0.3-0.4",
+      "normalCount": 3082,
+      "attackCount": 3398
+    },
+    {
+      "bucket": "0.4-0.5",
+      "normalCount": 4382,
+      "attackCount": 5149
+    },
+    {
+      "bucket": "0.5-0.6",
+      "normalCount": 2517,
+      "attackCount": 4116
+    },
+    {
+      "bucket": "0.6-0.7",
+      "normalCount": 2153,
+      "attackCount": 11091
+    },
+    {
+      "bucket": "0.7-0.8",
+      "normalCount": 618,
+      "attackCount": 4930
+    },
+    {
+      "bucket": "0.8-0.9",
+      "normalCount": 443,
+      "attackCount": 7017
+    },
+    {
+      "bucket": "0.9-1.0",
+      "normalCount": 179,
+      "attackCount": 3855
+    }
+  ]
+}

@@ -1,11 +1,8 @@
 package com.forensic.ingestion.controller;
 
 import com.forensic.ingestion.domain.IngestionResponse;
-import com.forensic.ingestion.domain.NormalizedEvent;
 import com.forensic.ingestion.domain.RawLogPayload;
-import com.forensic.ingestion.parser.LogParser;
-import com.forensic.ingestion.service.GraphStorageService;
-import com.forensic.ingestion.service.MerkleTreeService;
+import com.forensic.ingestion.service.ForensicPipelineService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -18,42 +15,19 @@ import java.util.List;
 @RequestMapping("/api/v1/logs")
 public class LogIngestionController {
 
-    private final List<LogParser> parsers;
-    private final MerkleTreeService merkleTreeService;
-    private final GraphStorageService graphStorageService;
+    private final ForensicPipelineService pipelineService;
 
-    public LogIngestionController(List<LogParser> parsers, MerkleTreeService merkleTreeService, GraphStorageService graphStorageService) {
-        this.parsers = parsers;
-        this.merkleTreeService = merkleTreeService;
-        this.graphStorageService = graphStorageService;
+    public LogIngestionController(ForensicPipelineService pipelineService) {
+        this.pipelineService = pipelineService;
     }
 
     @PostMapping("/ingest")
     public ResponseEntity<IngestionResponse> ingestLog(@RequestBody RawLogPayload payload) {
-        LogParser parser = parsers.stream()
-                .filter(p -> p.supports(payload.getSource()))
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("Unsupported log source: " + payload.getSource()));
+        return ResponseEntity.ok(pipelineService.process(payload));
+    }
 
-        NormalizedEvent event = parser.parse(payload.getRawLog());
-        
-        String leafHash = merkleTreeService.appendEvent(event);
-        String rootHash = merkleTreeService.getRootHash();
-
-        // Save to Neo4j Graph Database
-        try {
-            graphStorageService.saveEvent(event, leafHash);
-        } catch (Exception e) {
-            // Log but don't fail ingestion for Phase 2 demo purposes
-            System.err.println("Failed to save to Neo4j: " + e.getMessage());
-        }
-
-        IngestionResponse response = IngestionResponse.builder()
-                .normalizedEvent(event)
-                .eventHash(leafHash)
-                .merkleRoot(rootHash)
-                .build();
-
-        return ResponseEntity.ok(response);
+    @PostMapping("/ingest/batch")
+    public ResponseEntity<List<IngestionResponse>> ingestBatch(@RequestBody List<RawLogPayload> payloads) {
+        return ResponseEntity.ok(pipelineService.processBatch(payloads));
     }
 }
